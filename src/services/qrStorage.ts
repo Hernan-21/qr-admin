@@ -112,7 +112,7 @@ class QRStorageService {
   }
 
   private init() {
-    this.cache = this.getLocalStorage();
+    this.cache = [...this.getLocalStorage()];
     this.fetchFromSupabase();
     this.subscribeRealtime();
   }
@@ -155,12 +155,14 @@ class QRStorageService {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'qr_codes' }, (payload) => {
           if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
             const newItem = mapFromSupabase(payload.new);
-            const index = this.cache.findIndex((i) => i.id === newItem.id);
+            const nextCache = [...this.cache];
+            const index = nextCache.findIndex((i) => i.id === newItem.id);
             if (index !== -1) {
-              this.cache[index] = newItem;
+              nextCache[index] = newItem;
             } else {
-              this.cache.unshift(newItem);
+              nextCache.unshift(newItem);
             }
+            this.cache = nextCache;
             this.saveLocalStorage(this.cache);
             this.notify();
           } else if (payload.eventType === 'DELETE') {
@@ -187,7 +189,7 @@ class QRStorageService {
 
       if (error) {
         console.warn('Supabase fetch notice:', error.message);
-        return this.cache;
+        return [...this.cache];
       }
 
       if (data && data.length > 0) {
@@ -201,7 +203,7 @@ class QRStorageService {
       console.warn('No se pudo conectar a Supabase, usando datos locales:', err);
     }
 
-    return this.cache;
+    return [...this.cache];
   }
 
   private async syncLocalToSupabase() {
@@ -214,7 +216,7 @@ class QRStorageService {
   }
 
   public getAll(): QRCodeItem[] {
-    return this.cache;
+    return [...this.cache];
   }
 
   public getByCode(code: string): QRCodeItem | null {
@@ -228,20 +230,23 @@ class QRStorageService {
     const cleanCode = code.trim().toUpperCase();
 
     try {
+      // Usar eq con índice btree exacto para máxima velocidad (< 5ms)
       const { data, error } = await supabase
         .from('qr_codes')
         .select('*')
-        .ilike('code', cleanCode)
+        .eq('code', cleanCode)
         .maybeSingle();
 
       if (!error && data) {
         const item = mapFromSupabase(data);
-        const index = this.cache.findIndex((i) => i.id === item.id);
+        const nextCache = [...this.cache];
+        const index = nextCache.findIndex((i) => i.id === item.id);
         if (index !== -1) {
-          this.cache[index] = item;
+          nextCache[index] = item;
         } else {
-          this.cache.unshift(item);
+          nextCache.unshift(item);
         }
+        this.cache = nextCache;
         this.saveLocalStorage(this.cache);
         return item;
       }
@@ -280,11 +285,11 @@ class QRStorageService {
       updatedAt: new Date().toISOString(),
     };
 
-    this.cache.unshift(newItem);
+    this.cache = [newItem, ...this.cache];
     this.saveLocalStorage(this.cache);
     this.notify();
 
-    // Guardar inmediatamente en Supabase
+    // Guardar inmediatamente en Supabase (Awaited)
     try {
       const { error } = await supabase
         .from('qr_codes')
@@ -322,7 +327,10 @@ class QRStorageService {
       updatedAt: new Date().toISOString(),
     };
 
-    this.cache[index] = updatedItem;
+    const nextCache = [...this.cache];
+    nextCache[index] = updatedItem;
+    this.cache = nextCache;
+
     this.saveLocalStorage(this.cache);
     this.notify();
 
@@ -433,12 +441,18 @@ class QRStorageService {
         const newCount = (item.clickCount || 0) + 1;
         const nowStr = new Date().toISOString();
         
-        // Actualizar cache local primero
-        item.clickCount = newCount;
-        item.lastClickedAt = nowStr;
-        this.saveLocalStorage(this.cache);
+        const nextCache = [...this.cache];
+        const idx = nextCache.findIndex((i) => i.id === item.id);
+        if (idx !== -1) {
+          nextCache[idx] = {
+            ...nextCache[idx],
+            clickCount: newCount,
+            lastClickedAt: nowStr
+          };
+          this.cache = nextCache;
+          this.saveLocalStorage(this.cache);
+        }
 
-        // Incrementar en Supabase
         await supabase
           .from('qr_codes')
           .update({ click_count: newCount, last_clicked_at: nowStr })

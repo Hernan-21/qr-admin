@@ -62,7 +62,7 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
 
   const loadData = () => {
     const allItems = qrStorage.getAll();
-    setItems(allItems);
+    setItems([...allItems]);
     setStats(qrStorage.getStats());
     setProjects(qrStorage.getProjects());
   };
@@ -72,6 +72,11 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
     const unsubscribe = qrStorage.subscribe(() => {
       loadData();
     });
+
+    // Intervalo de actualización automática cada 2 segundos para sincronización en tiempo real
+    const pollInterval = setInterval(() => {
+      loadData();
+    }, 2000);
 
     const savedTheme = localStorage.getItem('qr_admin_theme') as 'light' | 'dark' | null;
     if (savedTheme) {
@@ -83,6 +88,7 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
 
     return () => {
       unsubscribe();
+      clearInterval(pollInterval);
     };
   }, []);
 

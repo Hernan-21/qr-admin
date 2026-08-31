@@ -16,11 +16,16 @@ CREATE TABLE IF NOT EXISTS public.qr_codes (
 -- Habilitar Row Level Security (RLS) y permitir lectura/escritura pública para esta tabla
 ALTER TABLE public.qr_codes ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Permitir lectura pública de QR codes" ON public.qr_codes;
 CREATE POLICY "Permitir lectura pública de QR codes" 
   ON public.qr_codes FOR SELECT 
   USING (true);
 
+DROP POLICY IF EXISTS "Permitir inserción y modificación de QR codes" ON public.qr_codes;
 CREATE POLICY "Permitir inserción y modificación de QR codes" 
   ON public.qr_codes FOR ALL 
   USING (true) 
   WITH CHECK (true);
+
+-- Habilitar réplica en tiempo real (Supabase Realtime)
+ALTER PUBLICATION supabase_realtime ADD TABLE public.qr_codes;
