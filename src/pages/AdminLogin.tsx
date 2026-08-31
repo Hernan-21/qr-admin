@@ -111,16 +111,7 @@ export const AdminLogin: React.FC<Props> = ({ onLoginSuccess }) => {
           </button>
         </form>
 
-        <div style={{
-          marginTop: '20px',
-          paddingTop: '16px',
-          borderTop: '1px solid var(--border-color)',
-          textAlign: 'center',
-          fontSize: '11px',
-          color: 'var(--text-dim)'
-        }}>
-          Acceso protegido • Clave inicial: <code className="code-pill">admin123</code>
-        </div>
+
       </div>
     </div>
   );
