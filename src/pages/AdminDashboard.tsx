@@ -69,7 +69,10 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
 
   useEffect(() => {
     loadData();
-    // Detect system dark mode preference or load saved theme
+    const unsubscribe = qrStorage.subscribe(() => {
+      loadData();
+    });
+
     const savedTheme = localStorage.getItem('qr_admin_theme') as 'light' | 'dark' | null;
     if (savedTheme) {
       setTheme(savedTheme);
@@ -77,6 +80,10 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
     } else {
       document.documentElement.setAttribute('data-theme', 'light');
     }
+
+    return () => {
+      unsubscribe();
+    };
   }, []);
 
   const toggleTheme = () => {
@@ -93,10 +100,10 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
-  const handleQuickUrlSave = (id: string) => {
+  const handleQuickUrlSave = async (id: string) => {
     if (!inlineUrlValue.trim()) return;
     try {
-      qrStorage.update(id, {
+      await qrStorage.update(id, {
         targetUrl: inlineUrlValue.trim(),
         status: 'active',
       });
@@ -108,16 +115,16 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
     }
   };
 
-  const handleToggleStatus = (item: QRCodeItem) => {
+  const handleToggleStatus = async (item: QRCodeItem) => {
     const nextStatus: QRStatus =
       item.status === 'active' ? 'preparing' : item.status === 'preparing' ? 'paused' : 'active';
-    qrStorage.update(item.id, { status: nextStatus });
+    await qrStorage.update(item.id, { status: nextStatus });
     loadData();
   };
 
-  const handleDelete = (item: QRCodeItem) => {
+  const handleDelete = async (item: QRCodeItem) => {
     if (window.confirm(`¿Eliminar el código ${item.code}?`)) {
-      qrStorage.delete(item.id);
+      await qrStorage.delete(item.id);
       loadData();
     }
   };
@@ -137,10 +144,10 @@ export const AdminDashboard: React.FC<Props> = ({ onLogout }) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const content = event.target?.result as string;
       if (content) {
-        const res = qrStorage.importJSON(content);
+        const res = await qrStorage.importJSON(content);
         if (res.success) {
           alert(`Cargados ${res.count} códigos QR.`);
           loadData();

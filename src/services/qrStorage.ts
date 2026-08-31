@@ -77,7 +77,7 @@ function mapFromSupabase(row: any): QRCodeItem {
     code: row.code,
     title: row.title,
     targetUrl: row.target_url || '',
-    status: row.status as QRStatus,
+    status: (row.status as QRStatus) || 'preparing',
     project: row.project || 'Hologramas',
     notes: row.notes || '',
     clickCount: row.click_count || 0,
@@ -90,7 +90,7 @@ function mapFromSupabase(row: any): QRCodeItem {
 function mapToSupabase(item: QRCodeItem): any {
   return {
     id: item.id,
-    code: item.code,
+    code: item.code.toUpperCase(),
     title: item.title,
     target_url: item.targetUrl,
     status: item.status,
@@ -105,7 +105,7 @@ function mapToSupabase(item: QRCodeItem): any {
 
 class QRStorageService {
   private cache: QRCodeItem[] = [];
-  private isInitialized = false;
+  private listeners: Set<() => void> = new Set();
 
   constructor() {
     this.init();
@@ -113,9 +113,17 @@ class QRStorageService {
 
   private init() {
     this.cache = this.getLocalStorage();
-    this.isInitialized = true;
-    // Sincronizar asíncronamente con Supabase
     this.fetchFromSupabase();
+    this.subscribeRealtime();
+  }
+
+  public subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private notify() {
+    this.listeners.forEach((fn) => fn());
   }
 
   private getLocalStorage(): QRCodeItem[] {
@@ -140,6 +148,36 @@ class QRStorageService {
     }
   }
 
+  private subscribeRealtime() {
+    try {
+      supabase
+        .channel('public:qr_codes')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'qr_codes' }, (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const newItem = mapFromSupabase(payload.new);
+            const index = this.cache.findIndex((i) => i.id === newItem.id);
+            if (index !== -1) {
+              this.cache[index] = newItem;
+            } else {
+              this.cache.unshift(newItem);
+            }
+            this.saveLocalStorage(this.cache);
+            this.notify();
+          } else if (payload.eventType === 'DELETE') {
+            const oldId = payload.old?.id;
+            if (oldId) {
+              this.cache = this.cache.filter((i) => i.id !== oldId);
+              this.saveLocalStorage(this.cache);
+              this.notify();
+            }
+          }
+        })
+        .subscribe();
+    } catch (err) {
+      console.warn('Realtime subscription no disponible:', err);
+    }
+  }
+
   public async fetchFromSupabase(): Promise<QRCodeItem[]> {
     try {
       const { data, error } = await supabase
@@ -148,19 +186,19 @@ class QRStorageService {
         .order('created_at', { ascending: false });
 
       if (error) {
-        console.warn('Supabase fetch error (usando datos locales):', error.message);
+        console.warn('Supabase fetch notice:', error.message);
         return this.cache;
       }
 
       if (data && data.length > 0) {
         this.cache = data.map(mapFromSupabase);
         this.saveLocalStorage(this.cache);
+        this.notify();
       } else if (this.cache.length > 0) {
-        // Si Supabase está vacío pero tenemos datos locales, subir los datos locales
-        this.syncLocalToSupabase();
+        await this.syncLocalToSupabase();
       }
     } catch (err) {
-      console.warn('No se pudo conectar a Supabase, usando respaldo local:', err);
+      console.warn('No se pudo conectar a Supabase, usando datos locales:', err);
     }
 
     return this.cache;
@@ -185,6 +223,35 @@ class QRStorageService {
     return this.cache.find((item) => item.code.toUpperCase() === cleanCode) || null;
   }
 
+  public async getByCodeAsync(code: string): Promise<QRCodeItem | null> {
+    if (!code) return null;
+    const cleanCode = code.trim().toUpperCase();
+
+    try {
+      const { data, error } = await supabase
+        .from('qr_codes')
+        .select('*')
+        .ilike('code', cleanCode)
+        .maybeSingle();
+
+      if (!error && data) {
+        const item = mapFromSupabase(data);
+        const index = this.cache.findIndex((i) => i.id === item.id);
+        if (index !== -1) {
+          this.cache[index] = item;
+        } else {
+          this.cache.unshift(item);
+        }
+        this.saveLocalStorage(this.cache);
+        return item;
+      }
+    } catch (err) {
+      console.warn('Error al obtener código desde Supabase, usando respaldo cache:', err);
+    }
+
+    return this.getByCode(cleanCode);
+  }
+
   public getProjects(): string[] {
     const projectsSet = new Set<string>();
     this.cache.forEach((item) => {
@@ -195,7 +262,7 @@ class QRStorageService {
     return Array.from(projectsSet).sort();
   }
 
-  public create(data: Omit<QRCodeItem, 'id' | 'createdAt' | 'updatedAt' | 'clickCount'>): QRCodeItem {
+  public async create(data: Omit<QRCodeItem, 'id' | 'createdAt' | 'updatedAt' | 'clickCount'>): Promise<QRCodeItem> {
     const cleanCode = data.code.trim().toUpperCase();
 
     const existingIndex = this.cache.findIndex((i) => i.code.toUpperCase() === cleanCode);
@@ -215,19 +282,25 @@ class QRStorageService {
 
     this.cache.unshift(newItem);
     this.saveLocalStorage(this.cache);
+    this.notify();
 
-    // Sync to Supabase in background
-    supabase
-      .from('qr_codes')
-      .insert(mapToSupabase(newItem))
-      .then(({ error }) => {
-        if (error) console.warn('Supabase insert warning:', error.message);
-      });
+    // Guardar inmediatamente en Supabase
+    try {
+      const { error } = await supabase
+        .from('qr_codes')
+        .insert(mapToSupabase(newItem));
+
+      if (error) {
+        console.warn('Supabase insert warning:', error.message);
+      }
+    } catch (e) {
+      console.warn('Error al insertar en Supabase:', e);
+    }
 
     return newItem;
   }
 
-  public update(id: string, data: Partial<QRCodeItem>): QRCodeItem {
+  public async update(id: string, data: Partial<QRCodeItem>): Promise<QRCodeItem> {
     const index = this.cache.findIndex((item) => item.id === id);
 
     if (index === -1) {
@@ -251,46 +324,55 @@ class QRStorageService {
 
     this.cache[index] = updatedItem;
     this.saveLocalStorage(this.cache);
+    this.notify();
 
-    // Sync to Supabase in background
-    supabase
-      .from('qr_codes')
-      .upsert(mapToSupabase(updatedItem), { onConflict: 'id' })
-      .then(({ error }) => {
-        if (error) console.warn('Supabase update warning:', error.message);
-      });
+    // Guardar inmediatamente en Supabase (Awaited)
+    try {
+      const { error } = await supabase
+        .from('qr_codes')
+        .upsert(mapToSupabase(updatedItem), { onConflict: 'id' });
+
+      if (error) {
+        console.warn('Supabase update warning:', error.message);
+      }
+    } catch (e) {
+      console.warn('Error al actualizar en Supabase:', e);
+    }
 
     return updatedItem;
   }
 
-  public updateTargetUrl(code: string, newUrl: string, status?: QRStatus): QRCodeItem {
+  public async updateTargetUrl(code: string, newUrl: string, status?: QRStatus): Promise<QRCodeItem> {
     const item = this.getByCode(code);
     if (!item) {
       throw new Error(`El código "${code}" no existe.`);
     }
 
     const nextStatus = status || (newUrl.trim() ? 'active' : 'preparing');
-    return this.update(item.id, {
+    return await this.update(item.id, {
       targetUrl: newUrl.trim(),
       status: nextStatus,
     });
   }
 
-  public delete(id: string): void {
+  public async delete(id: string): Promise<void> {
     this.cache = this.cache.filter((item) => item.id !== id);
     this.saveLocalStorage(this.cache);
+    this.notify();
 
-    // Sync to Supabase in background
-    supabase
-      .from('qr_codes')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.warn('Supabase delete warning:', error.message);
-      });
+    try {
+      const { error } = await supabase
+        .from('qr_codes')
+        .delete()
+        .eq('id', id);
+
+      if (error) console.warn('Supabase delete warning:', error.message);
+    } catch (e) {
+      console.warn('Error al eliminar en Supabase:', e);
+    }
   }
 
-  public bulkCreate(params: {
+  public async bulkCreate(params: {
     prefix: string;
     startNum: number;
     endNum: number;
@@ -298,7 +380,7 @@ class QRStorageService {
     project: string;
     targetUrl?: string;
     status: QRStatus;
-  }): { createdCount: number; skippedCodes: string[] } {
+  }): Promise<{ createdCount: number; skippedCodes: string[] }> {
     const existingCodes = new Set(this.cache.map((i) => i.code.toUpperCase()));
     const skippedCodes: string[] = [];
     let createdCount = 0;
@@ -331,28 +413,36 @@ class QRStorageService {
     if (newItems.length > 0) {
       this.cache = [...newItems, ...this.cache];
       this.saveLocalStorage(this.cache);
+      this.notify();
 
-      // Sync to Supabase in background
-      const payload = newItems.map(mapToSupabase);
-      supabase
-        .from('qr_codes')
-        .insert(payload)
-        .then(({ error }) => {
-          if (error) console.warn('Supabase bulk insert warning:', error.message);
-        });
+      try {
+        const payload = newItems.map(mapToSupabase);
+        await supabase.from('qr_codes').insert(payload);
+      } catch (e) {
+        console.warn('Supabase bulk insert warning:', e);
+      }
     }
 
     return { createdCount, skippedCodes };
   }
 
-  public recordClick(code: string): void {
+  public async recordClick(code: string): Promise<void> {
     try {
       const item = this.getByCode(code);
       if (item) {
-        this.update(item.id, {
-          clickCount: (item.clickCount || 0) + 1,
-          lastClickedAt: new Date().toISOString(),
-        });
+        const newCount = (item.clickCount || 0) + 1;
+        const nowStr = new Date().toISOString();
+        
+        // Actualizar cache local primero
+        item.clickCount = newCount;
+        item.lastClickedAt = nowStr;
+        this.saveLocalStorage(this.cache);
+
+        // Incrementar en Supabase
+        await supabase
+          .from('qr_codes')
+          .update({ click_count: newCount, last_clicked_at: nowStr })
+          .eq('id', item.id);
       }
     } catch (e) {
       console.error('Error al registrar click:', e);
@@ -373,7 +463,7 @@ class QRStorageService {
     return JSON.stringify(this.cache, null, 2);
   }
 
-  public importJSON(jsonData: string): { success: boolean; count: number; error?: string } {
+  public async importJSON(jsonData: string): Promise<{ success: boolean; count: number; error?: string }> {
     try {
       const parsed = JSON.parse(jsonData);
       if (!Array.isArray(parsed)) {
@@ -396,17 +486,19 @@ class QRStorageService {
 
       this.cache = validItems;
       this.saveLocalStorage(validItems);
-      this.syncLocalToSupabase();
+      this.notify();
+      await this.syncLocalToSupabase();
       return { success: true, count: validItems.length };
     } catch (e: any) {
       return { success: false, count: 0, error: e.message || 'Error al procesar el archivo JSON.' };
     }
   }
 
-  public resetToDefault(): void {
+  public async resetToDefault(): Promise<void> {
     this.cache = INITIAL_ITEMS;
     this.saveLocalStorage(INITIAL_ITEMS);
-    this.syncLocalToSupabase();
+    this.notify();
+    await this.syncLocalToSupabase();
   }
 }
 

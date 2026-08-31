@@ -20,7 +20,7 @@ export const BulkCreateModal: React.FC<Props> = ({ existingProjects, onSave, onC
 
   const totalToCreate = Math.max(0, endNum - startNum + 1);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
@@ -35,7 +35,7 @@ export const BulkCreateModal: React.FC<Props> = ({ existingProjects, onSave, onC
     }
 
     try {
-      const result = qrStorage.bulkCreate({
+      const result = await qrStorage.bulkCreate({
         prefix: prefix.trim().toUpperCase(),
         startNum,
         endNum,

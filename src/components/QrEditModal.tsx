@@ -23,7 +23,7 @@ export const QrEditModal: React.FC<Props> = ({ itemToEdit, existingProjects, onS
 
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
@@ -37,7 +37,7 @@ export const QrEditModal: React.FC<Props> = ({ itemToEdit, existingProjects, onS
 
     try {
       if (isEditing && itemToEdit) {
-        qrStorage.update(itemToEdit.id, {
+        await qrStorage.update(itemToEdit.id, {
           code: finalCode,
           title: title.trim() || `Código ${finalCode}`,
           targetUrl: targetUrl.trim(),
@@ -46,7 +46,7 @@ export const QrEditModal: React.FC<Props> = ({ itemToEdit, existingProjects, onS
           notes: notes.trim(),
         });
       } else {
-        qrStorage.create({
+        await qrStorage.create({
           code: finalCode,
           title: title.trim() || `Código ${finalCode}`,
           targetUrl: targetUrl.trim(),

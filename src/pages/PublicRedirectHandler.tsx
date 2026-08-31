@@ -12,39 +12,61 @@ export const PublicRedirectHandler: React.FC<Props> = ({ code }) => {
   const [statusState, setStatusState] = useState<'loading' | 'redirecting' | 'preparing' | 'paused' | 'not_found'>('loading');
 
   useEffect(() => {
+    let isSubscribed = true;
+
     if (!code) {
       setStatusState('not_found');
       return;
     }
 
     const cleanCode = code.trim().toUpperCase();
-    const qrItem = qrStorage.getByCode(cleanCode);
 
-    if (!qrItem) {
-      setStatusState('not_found');
-      return;
+    // Intentar primero con caché local para respuesta ultra rápida
+    const cachedItem = qrStorage.getByCode(cleanCode);
+    if (cachedItem) {
+      setItem(cachedItem);
+      if (cachedItem.status === 'active' && cachedItem.targetUrl) {
+        setStatusState('redirecting');
+        let finalUrl = cachedItem.targetUrl;
+        if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+          finalUrl = `https://${finalUrl}`;
+        }
+        qrStorage.recordClick(cleanCode);
+        window.location.replace(finalUrl);
+        return;
+      }
     }
 
-    setItem(qrItem);
+    // Consulta en tiempo real a Supabase para obtener la última URL actualizada
+    qrStorage.getByCodeAsync(cleanCode).then((qrItem) => {
+      if (!isSubscribed) return;
 
-    if (qrItem.status === 'active' && qrItem.targetUrl) {
-      setStatusState('redirecting');
-      qrStorage.recordClick(cleanCode);
-      
-      const timer = setTimeout(() => {
+      if (!qrItem) {
+        setStatusState('not_found');
+        return;
+      }
+
+      setItem(qrItem);
+
+      if (qrItem.status === 'active' && qrItem.targetUrl) {
+        setStatusState('redirecting');
+        qrStorage.recordClick(cleanCode);
+        
         let finalUrl = qrItem.targetUrl;
         if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
           finalUrl = `https://${finalUrl}`;
         }
         window.location.replace(finalUrl);
-      }, 350);
+      } else if (qrItem.status === 'paused') {
+        setStatusState('paused');
+      } else {
+        setStatusState('preparing');
+      }
+    });
 
-      return () => clearTimeout(timer);
-    } else if (qrItem.status === 'paused') {
-      setStatusState('paused');
-    } else {
-      setStatusState('preparing');
-    }
+    return () => {
+      isSubscribed = false;
+    };
   }, [code]);
 
   if (statusState === 'loading' || statusState === 'redirecting') {
