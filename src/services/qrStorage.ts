@@ -1,9 +1,9 @@
 import { QRCodeItem, QRStats, QRStatus } from '../types/qr';
+import { supabase } from '../lib/supabase';
 
 const STORAGE_KEY = 'qr_admin_items_v1';
-const CONFIG_KEY = 'qr_admin_config_v1';
 
-// Datos iniciales demostrativos de acuerdo al requerimiento del usuario
+// Datos iniciales demostrativos
 const INITIAL_ITEMS: QRCodeItem[] = [
   {
     id: 'qr-h001',
@@ -71,12 +71,58 @@ const INITIAL_ITEMS: QRCodeItem[] = [
   }
 ];
 
+function mapFromSupabase(row: any): QRCodeItem {
+  return {
+    id: row.id,
+    code: row.code,
+    title: row.title,
+    targetUrl: row.target_url || '',
+    status: row.status as QRStatus,
+    project: row.project || 'Hologramas',
+    notes: row.notes || '',
+    clickCount: row.click_count || 0,
+    lastClickedAt: row.last_clicked_at,
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || new Date().toISOString(),
+  };
+}
+
+function mapToSupabase(item: QRCodeItem): any {
+  return {
+    id: item.id,
+    code: item.code,
+    title: item.title,
+    target_url: item.targetUrl,
+    status: item.status,
+    project: item.project,
+    notes: item.notes || '',
+    click_count: item.clickCount || 0,
+    last_clicked_at: item.lastClickedAt || null,
+    created_at: item.createdAt,
+    updated_at: item.updatedAt,
+  };
+}
+
 class QRStorageService {
-  private getStorage(): QRCodeItem[] {
+  private cache: QRCodeItem[] = [];
+  private isInitialized = false;
+
+  constructor() {
+    this.init();
+  }
+
+  private init() {
+    this.cache = this.getLocalStorage();
+    this.isInitialized = true;
+    // Sincronizar asíncronamente con Supabase
+    this.fetchFromSupabase();
+  }
+
+  private getLocalStorage(): QRCodeItem[] {
     try {
       const data = localStorage.getItem(STORAGE_KEY);
       if (!data) {
-        this.saveStorage(INITIAL_ITEMS);
+        this.saveLocalStorage(INITIAL_ITEMS);
         return INITIAL_ITEMS;
       }
       return JSON.parse(data);
@@ -86,7 +132,7 @@ class QRStorageService {
     }
   }
 
-  private saveStorage(items: QRCodeItem[]): void {
+  private saveLocalStorage(items: QRCodeItem[]): void {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch (e) {
@@ -94,21 +140,54 @@ class QRStorageService {
     }
   }
 
+  public async fetchFromSupabase(): Promise<QRCodeItem[]> {
+    try {
+      const { data, error } = await supabase
+        .from('qr_codes')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('Supabase fetch error (usando datos locales):', error.message);
+        return this.cache;
+      }
+
+      if (data && data.length > 0) {
+        this.cache = data.map(mapFromSupabase);
+        this.saveLocalStorage(this.cache);
+      } else if (this.cache.length > 0) {
+        // Si Supabase está vacío pero tenemos datos locales, subir los datos locales
+        this.syncLocalToSupabase();
+      }
+    } catch (err) {
+      console.warn('No se pudo conectar a Supabase, usando respaldo local:', err);
+    }
+
+    return this.cache;
+  }
+
+  private async syncLocalToSupabase() {
+    try {
+      const payload = this.cache.map(mapToSupabase);
+      await supabase.from('qr_codes').upsert(payload, { onConflict: 'id' });
+    } catch (err) {
+      console.warn('Error al sincronizar local a Supabase:', err);
+    }
+  }
+
   public getAll(): QRCodeItem[] {
-    return this.getStorage();
+    return this.cache;
   }
 
   public getByCode(code: string): QRCodeItem | null {
     if (!code) return null;
     const cleanCode = code.trim().toUpperCase();
-    const items = this.getStorage();
-    return items.find((item) => item.code.toUpperCase() === cleanCode) || null;
+    return this.cache.find((item) => item.code.toUpperCase() === cleanCode) || null;
   }
 
   public getProjects(): string[] {
-    const items = this.getStorage();
     const projectsSet = new Set<string>();
-    items.forEach((item) => {
+    this.cache.forEach((item) => {
       if (item.project) projectsSet.add(item.project);
     });
     if (!projectsSet.has('Hologramas')) projectsSet.add('Hologramas');
@@ -117,11 +196,9 @@ class QRStorageService {
   }
 
   public create(data: Omit<QRCodeItem, 'id' | 'createdAt' | 'updatedAt' | 'clickCount'>): QRCodeItem {
-    const items = this.getStorage();
     const cleanCode = data.code.trim().toUpperCase();
 
-    // Check if code exists
-    const existingIndex = items.findIndex((i) => i.code.toUpperCase() === cleanCode);
+    const existingIndex = this.cache.findIndex((i) => i.code.toUpperCase() === cleanCode);
     if (existingIndex !== -1) {
       throw new Error(`El código QR "${cleanCode}" ya existe. Por favor utiliza un código único.`);
     }
@@ -136,23 +213,30 @@ class QRStorageService {
       updatedAt: new Date().toISOString(),
     };
 
-    items.unshift(newItem);
-    this.saveStorage(items);
+    this.cache.unshift(newItem);
+    this.saveLocalStorage(this.cache);
+
+    // Sync to Supabase in background
+    supabase
+      .from('qr_codes')
+      .insert(mapToSupabase(newItem))
+      .then(({ error }) => {
+        if (error) console.warn('Supabase insert warning:', error.message);
+      });
+
     return newItem;
   }
 
   public update(id: string, data: Partial<QRCodeItem>): QRCodeItem {
-    const items = this.getStorage();
-    const index = items.findIndex((item) => item.id === id);
+    const index = this.cache.findIndex((item) => item.id === id);
 
     if (index === -1) {
       throw new Error('Código QR no encontrado.');
     }
 
-    // If code is being changed, check uniqueness
-    if (data.code && data.code.toUpperCase() !== items[index].code.toUpperCase()) {
+    if (data.code && data.code.toUpperCase() !== this.cache[index].code.toUpperCase()) {
       const cleanCode = data.code.trim().toUpperCase();
-      const codeExists = items.some((i) => i.id !== id && i.code.toUpperCase() === cleanCode);
+      const codeExists = this.cache.some((i) => i.id !== id && i.code.toUpperCase() === cleanCode);
       if (codeExists) {
         throw new Error(`El código "${cleanCode}" ya está en uso por otro registro.`);
       }
@@ -160,13 +244,22 @@ class QRStorageService {
     }
 
     const updatedItem: QRCodeItem = {
-      ...items[index],
+      ...this.cache[index],
       ...data,
       updatedAt: new Date().toISOString(),
     };
 
-    items[index] = updatedItem;
-    this.saveStorage(items);
+    this.cache[index] = updatedItem;
+    this.saveLocalStorage(this.cache);
+
+    // Sync to Supabase in background
+    supabase
+      .from('qr_codes')
+      .upsert(mapToSupabase(updatedItem), { onConflict: 'id' })
+      .then(({ error }) => {
+        if (error) console.warn('Supabase update warning:', error.message);
+      });
+
     return updatedItem;
   }
 
@@ -184,9 +277,17 @@ class QRStorageService {
   }
 
   public delete(id: string): void {
-    const items = this.getStorage();
-    const filtered = items.filter((item) => item.id !== id);
-    this.saveStorage(filtered);
+    this.cache = this.cache.filter((item) => item.id !== id);
+    this.saveLocalStorage(this.cache);
+
+    // Sync to Supabase in background
+    supabase
+      .from('qr_codes')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.warn('Supabase delete warning:', error.message);
+      });
   }
 
   public bulkCreate(params: {
@@ -198,8 +299,7 @@ class QRStorageService {
     targetUrl?: string;
     status: QRStatus;
   }): { createdCount: number; skippedCodes: string[] } {
-    const items = this.getStorage();
-    const existingCodes = new Set(items.map((i) => i.code.toUpperCase()));
+    const existingCodes = new Set(this.cache.map((i) => i.code.toUpperCase()));
     const skippedCodes: string[] = [];
     let createdCount = 0;
 
@@ -229,7 +329,17 @@ class QRStorageService {
     }
 
     if (newItems.length > 0) {
-      this.saveStorage([...newItems, ...items]);
+      this.cache = [...newItems, ...this.cache];
+      this.saveLocalStorage(this.cache);
+
+      // Sync to Supabase in background
+      const payload = newItems.map(mapToSupabase);
+      supabase
+        .from('qr_codes')
+        .insert(payload)
+        .then(({ error }) => {
+          if (error) console.warn('Supabase bulk insert warning:', error.message);
+        });
     }
 
     return { createdCount, skippedCodes };
@@ -250,19 +360,17 @@ class QRStorageService {
   }
 
   public getStats(): QRStats {
-    const items = this.getStorage();
     return {
-      total: items.length,
-      active: items.filter((i) => i.status === 'active').length,
-      preparing: items.filter((i) => i.status === 'preparing').length,
-      paused: items.filter((i) => i.status === 'paused').length,
-      totalClicks: items.reduce((sum, i) => sum + (i.clickCount || 0), 0),
+      total: this.cache.length,
+      active: this.cache.filter((i) => i.status === 'active').length,
+      preparing: this.cache.filter((i) => i.status === 'preparing').length,
+      paused: this.cache.filter((i) => i.status === 'paused').length,
+      totalClicks: this.cache.reduce((sum, i) => sum + (i.clickCount || 0), 0),
     };
   }
 
   public exportJSON(): string {
-    const items = this.getStorage();
-    return JSON.stringify(items, null, 2);
+    return JSON.stringify(this.cache, null, 2);
   }
 
   public importJSON(jsonData: string): { success: boolean; count: number; error?: string } {
@@ -272,7 +380,6 @@ class QRStorageService {
         return { success: false, count: 0, error: 'El archivo JSON debe contener un arreglo de códigos QR.' };
       }
 
-      // Validar estructura mínima
       const validItems: QRCodeItem[] = parsed.map((item, index) => ({
         id: item.id || `qr-imp-${index}-${Date.now()}`,
         code: (item.code || `CODE${index}`).toString().toUpperCase(),
@@ -287,7 +394,9 @@ class QRStorageService {
         updatedAt: item.updatedAt || new Date().toISOString(),
       }));
 
-      this.saveStorage(validItems);
+      this.cache = validItems;
+      this.saveLocalStorage(validItems);
+      this.syncLocalToSupabase();
       return { success: true, count: validItems.length };
     } catch (e: any) {
       return { success: false, count: 0, error: e.message || 'Error al procesar el archivo JSON.' };
@@ -295,7 +404,9 @@ class QRStorageService {
   }
 
   public resetToDefault(): void {
-    this.saveStorage(INITIAL_ITEMS);
+    this.cache = INITIAL_ITEMS;
+    this.saveLocalStorage(INITIAL_ITEMS);
+    this.syncLocalToSupabase();
   }
 }
 
