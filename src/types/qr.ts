@@ -1,5 +1,28 @@
 export type QRStatus = 'active' | 'preparing' | 'paused';
 
+export interface QRDesignStyle {
+  qrColor: string;
+  isGradient: boolean;
+  gradientColor2: string;
+  gradientType: 'linear' | 'radial';
+  isTransparent: boolean;
+  bgColor: string;
+  syncCorners: boolean;
+  cornerSquareColor: string;
+  cornerDotColor: string;
+  dotStyle: string;
+  cornerSquareStyle: string;
+  cornerDotStyle: string;
+  showCenterCode?: boolean;
+  badgeBgColor?: string;
+  badgeTextColor?: string;
+  showBottomLabel?: boolean;
+  labelPrefix?: string;
+  labelTextColor?: string;
+  showFrame?: boolean;
+  frameColor?: string;
+}
+
 export interface QRCodeItem {
   id: string;
   code: string; // e.g. "H001", "H002", "H003"
@@ -12,6 +35,7 @@ export interface QRCodeItem {
   lastClickedAt?: string;
   createdAt: string;
   updatedAt: string;
+  design?: QRDesignStyle;
 }
 
 export interface QRStats {

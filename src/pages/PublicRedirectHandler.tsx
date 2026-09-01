@@ -19,40 +19,44 @@ export const PublicRedirectHandler: React.FC<Props> = ({ code }) => {
       return;
     }
 
-    const cleanCode = code.trim().toUpperCase();
+    const cleanCode = code.split('?')[0].split('#')[0].replace(/\/$/, '').trim().toUpperCase();
 
     // Intentar primero con caché local para respuesta ultra rápida
     const cachedItem = qrStorage.getByCode(cleanCode);
     if (cachedItem) {
       setItem(cachedItem);
-      if (cachedItem.status === 'active' && cachedItem.targetUrl) {
+      if (cachedItem.status === 'active' && cachedItem.targetUrl.trim()) {
         setStatusState('redirecting');
-        let finalUrl = cachedItem.targetUrl;
+        let finalUrl = cachedItem.targetUrl.trim();
         if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
           finalUrl = `https://${finalUrl}`;
         }
         qrStorage.recordClick(cleanCode);
         window.location.replace(finalUrl);
         return;
+      } else if (cachedItem.status === 'paused') {
+        setStatusState('paused');
+      } else {
+        setStatusState('preparing');
       }
     }
 
-    // Consulta en tiempo real a Supabase para obtener la última URL actualizada
+    // Consulta en tiempo real a Supabase si no está en caché o para refrescar
     qrStorage.getByCodeAsync(cleanCode).then((qrItem) => {
       if (!isSubscribed) return;
 
       if (!qrItem) {
-        setStatusState('not_found');
+        if (!cachedItem) setStatusState('not_found');
         return;
       }
 
       setItem(qrItem);
 
-      if (qrItem.status === 'active' && qrItem.targetUrl) {
+      if (qrItem.status === 'active' && qrItem.targetUrl.trim()) {
         setStatusState('redirecting');
         qrStorage.recordClick(cleanCode);
         
-        let finalUrl = qrItem.targetUrl;
+        let finalUrl = qrItem.targetUrl.trim();
         if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
           finalUrl = `https://${finalUrl}`;
         }

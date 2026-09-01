@@ -72,6 +72,14 @@ const INITIAL_ITEMS: QRCodeItem[] = [
 ];
 
 function mapFromSupabase(row: any): QRCodeItem {
+  let designObj = undefined;
+  if (row.design) {
+    try {
+      designObj = typeof row.design === 'string' ? JSON.parse(row.design) : row.design;
+    } catch (e) {
+      console.warn('Error parsing row.design:', e);
+    }
+  }
   return {
     id: row.id,
     code: row.code,
@@ -84,11 +92,12 @@ function mapFromSupabase(row: any): QRCodeItem {
     lastClickedAt: row.last_clicked_at,
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || new Date().toISOString(),
+    design: designObj,
   };
 }
 
 function mapToSupabase(item: QRCodeItem): any {
-  return {
+  const payload: any = {
     id: item.id,
     code: item.code.toUpperCase(),
     title: item.title,
@@ -101,6 +110,10 @@ function mapToSupabase(item: QRCodeItem): any {
     created_at: item.createdAt,
     updated_at: item.updatedAt,
   };
+  if (item.design) {
+    payload.design = item.design;
+  }
+  return payload;
 }
 
 class QRStorageService {
@@ -496,6 +509,7 @@ class QRStorageService {
         lastClickedAt: item.lastClickedAt,
         createdAt: item.createdAt || new Date().toISOString(),
         updatedAt: item.updatedAt || new Date().toISOString(),
+        design: item.design || undefined,
       }));
 
       this.cache = validItems;
